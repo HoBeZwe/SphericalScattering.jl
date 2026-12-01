@@ -144,9 +144,6 @@ E = field(sp, ex, ElectricField(point_cart); parameter=Parameter(80, 1e-12))   #
 ```
 In this case, a message is printed if the last two degrees are not negligible compared with the `relativeAccuracy`.
 
-!!! warning
-    The message is only an indication. Narrow resonances can occur at higher degrees even if the last computed ones are negligible. To check a result, compare it with one obtained with a larger `nmax`.
-
 A term of one parity may vanish identically, e.g., a Legendre polynomial of odd degree in the plane perpendicular to the symmetry axis. Such a term must not be mistaken for convergence: depending on the series, the relative contribution is therefore measured only for the terms which do not vanish, or only for every second degree.
 
 
