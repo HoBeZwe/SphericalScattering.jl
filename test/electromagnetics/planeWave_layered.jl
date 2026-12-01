@@ -125,6 +125,16 @@
             @test maximum(abs.(Q[2:end] - Qref) ./ abs.(Qref)) < 1e-12
         end
 
+        @testset "Ratio of sines, z₂ = $z₂" for z₂ in (3.0 - 2.0im, 3.0 + 2.0im)
+
+            z₁ = 0.7 * z₂
+
+            @test SphericalScattering.sineRatio(z₁, z₂) ≈ sin(z₁) / sin(z₂) rtol = 1e-12
+        end
+
+        # the sines themselves exceed the range of the floating-point numbers, their ratio has the magnitude exp(-1)
+        @test all(abs(SphericalScattering.sineRatio(700.0 + s * 1999.0im, 1000.0 + s * 2000.0im)) ≈ exp(-1) for s in (-1, 1))
+
         # the outer radius, an interface and a field point at k a = mπ, for equal layers against the homogeneous sphere
         filling = medium(4.0)   # k₁ = 2 k₀
         ref = DielectricSphere(; radius=spRadius, filling=filling)
@@ -354,6 +364,35 @@
 
             @test all(p -> all(isfinite, p), field(sp, ex, ElectricField(points_in)))
             @test largestDifference(sp, ref, ex) < 1e-8
+        end
+    end
+
+    @testset "Single points" begin
+
+        sp = layered((0.5spRadius, spRadius), (medium(4.0), medium(2.0 - 0.5im, 1.3)))
+        ex = planeWave(; frequency=frequencyOf(5.0))
+
+        # without the driver, which computes the coefficients once for all points
+        @testset "$Q" for (Q, points) in (
+            (ElectricField, [points_in[1:50:end]; points_out[1:50:end]]),
+            (MagneticField, [points_in[1:50:end]; points_out[1:50:end]]),
+            (FarField, directions[1:50:end]),
+        )
+            F = [scatteredfield(sp, ex, point, Q(points)) for point in points]
+
+            @test relativeDifference(F, scatteredfield(sp, ex, Q(points))) < 1e-12
+        end
+    end
+
+    @testset "PEC core" begin
+
+        sp = LayeredSpherePEC(; radii=SVector(0.5spRadius, spRadius), filling=SVector(medium(2.0)))
+        ex = planeWave(; frequency=frequencyOf(5.0))
+
+        for Q in (ElectricField, MagneticField, FarField)
+            @test_throws ErrorException("The plane-wave excitation of a layered sphere with a PEC core is not implemented (so far).") scatteredfield(
+                sp, ex, Q(directions)
+            )
         end
     end
 
