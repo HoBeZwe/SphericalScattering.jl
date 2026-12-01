@@ -70,4 +70,4 @@ All functions accept the keyword argument `parameter`, e.g.,
 ```julia
 F = scatteredfield(sp, ex, quantity; parameter=Parameter(-1, 1e-8))   # nmax, relativeAccuracy
 ```
-where the `relativeAccuracy` determines when the evaluated series are truncated, see [`Parameter`](@ref).
+where the `relativeAccuracy` determines when the evaluated series are truncated, see [`Parameter`](@ref). The layered dielectric sphere under plane-wave excitation is an exception, see [Layered Dielectric Sphere](@ref layeredSphereSeries).

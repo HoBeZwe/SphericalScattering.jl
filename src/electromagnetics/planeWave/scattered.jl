@@ -2,7 +2,7 @@
 """
     scatteredfield(sphere::Scatterer{<:ElectromagneticBoundary}, excitation::PlaneWave, quantity::Field; parameter::Parameter=Parameter())
     
-Compute the electric field scattered by a PEC sphere, for an incident plane wave.
+Compute the field scattered by a PEC, dielectric, or layered dielectric sphere, for an incident plane wave.
 """
 function scatteredfield(
     sphere::Scatterer{<:ElectromagneticBoundary}, excitation::PlaneWave, quantity::Field; parameter::Parameter=Parameter()
@@ -19,11 +19,14 @@ function scatteredfield(
     x̂ = SVector{3,T}(1, 0, 0)
     excitation₀ = PlaneWave(excitation.embedding, excitation.frequency, excitation.amplitude, ẑ, x̂)
 
+    # --- coefficients which do not depend on the point (`nothing` if computed at each point)
+    coeffs = seriesCoefficients(sphere, excitation₀; parameter=parameter)
+
     p = progress(length(points))
 
     # --- compute field in Cartesian representation
     @tasks for ind in eachindex(points)
-        F[ind] = scatteredfield(sphere, excitation₀, points[ind], quantity; parameter=parameter)
+        F[ind] = scatteredfield(sphere, excitation₀, coeffs, points[ind], quantity; parameter=parameter)
         next!(p)
     end
     finish!(p)
@@ -34,6 +37,33 @@ function scatteredfield(
     return F
 end
 
+
+"""
+    seriesCoefficients(sphere::Scatterer{<:ElectromagneticBoundary}, excitation::PlaneWave; parameter::Parameter=Parameter())
+
+Coefficients computed once for all points. By default there are none (`nothing`): the coefficients are then computed
+order by order at each point, until the series has converged.
+"""
+function seriesCoefficients(sphere::Scatterer{<:ElectromagneticBoundary}, excitation::PlaneWave; parameter::Parameter=Parameter())
+    return nothing
+end
+
+
+"""
+    scatteredfield(sphere::Scatterer{<:ElectromagneticBoundary}, excitation::PlaneWave, ::Nothing, point, quantity::Field; parameter::Parameter=Parameter())
+
+Without precomputed coefficients, the series is summed adaptively at `point`.
+"""
+function scatteredfield(
+    sphere::Scatterer{<:ElectromagneticBoundary},
+    excitation::PlaneWave,
+    ::Nothing,
+    point,
+    quantity::Field;
+    parameter::Parameter=Parameter(),
+)
+    return scatteredfield(sphere, excitation, point, quantity; parameter=parameter)
+end
 
 
 """
@@ -425,7 +455,6 @@ function riccatiLogDerivatives(z::Complex{T}, nmax::Int) where {T}
         n >= 2 && (ĴĤ[n + 1] = ĴĤ[n] * (n / z - D3[n]) / (D1[n + 1] + n / z))
         #if ka has a positive imaginary part, the Wronskian is used otherwise direct recurrece is used  
         D3[n + 1] = imag(z) > 0 ? D1[n + 1] - im / ĴĤ[n + 1] : -n / z + 1 / (n / z - D3[n])
-        #D3[n + 1] = D1[n + 1] - im / ĴĤ[n + 1]   # from the Wronskian ĴₙĤₙ⁽²⁾′ - Ĵₙ′Ĥₙ⁽²⁾ = -j
     end
 
     return D1, D3, ĴĤ
@@ -453,6 +482,7 @@ function riccatiBessel1Scaled(z, D1₁)
     abs(d) >= 1 && return σ, s / d # Ĵ₁ = sin z / d
     return σ, s / z - (1 + e / 2)   # Ĵ₁ = sin z/z − cos z
 end
+
 """
     riccatiBesselRatios(z₁, D1z₁, z₂, D1z₂, nmax::Int)
 
@@ -519,11 +549,11 @@ end
 
 
 """
-    seriesTruncation(sphere::LayeredSphere, excitation::PlaneWave)
+    seriesTruncation(sphere::Sphere{<:Layered{<:Dielectric}}, excitation::PlaneWave)
 
 Number of orders of the series.
 """
-function seriesTruncation(sphere::LayeredSphere, excitation::PlaneWave)
+function seriesTruncation(sphere::Sphere{<:Layered{<:Dielectric}}, excitation::PlaneWave)
 
     ω = 2π * excitation.frequency
 
@@ -546,31 +576,29 @@ end
 
 
 """
-    rescaledLayerCoefficients(sphere::LayeredSphere, excitation::PlaneWave; parameter::Parameter=Parameter())
+    rescaledLayerCoefficients(sphere::Sphere{<:Layered{<:Dielectric}}, excitation::PlaneWave; parameter::Parameter=Parameter())
 
 The number of orders is determined by [`seriesTruncation`](@ref), unless `parameter.nmax` is non-negative. A given
-`nmax` that is at least as large is used as it is. A smaller one is verified, as for the
-acoustic spheroid: while the omitted orders are not negligible, measured by [`truncationTail`](@ref) against
-`parameter.relativeAccuracy`, the number of orders is raised by half and the coefficients are recomputed.
+`nmax` has to be at least 1 and is used as it is. A message is printed if its last orders are not negligible,
+measured by [`truncationTail`](@ref) against `parameter.relativeAccuracy`. This check is only an indication: it can
+miss narrow resonances of higher orders.
 
 The coefficients do not depend on the observation point; [`scatteredfield`](@ref) computes them once for all
 points.
 """
-function rescaledLayerCoefficients(sphere::LayeredSphere, excitation::PlaneWave; parameter::Parameter=Parameter())
+function rescaledLayerCoefficients(sphere::Sphere{<:Layered{<:Dielectric}}, excitation::PlaneWave; parameter::Parameter=Parameter())
 
-    nmax = seriesTruncation(sphere, excitation)
+    # --- automatic truncation
+    parameter.nmax < 0 && return rescaledLayerCoefficients(sphere, excitation, seriesTruncation(sphere, excitation))
 
-    parameter.nmax < 0 && return rescaledLayerCoefficients(sphere, excitation, nmax)
-    parameter.nmax >= nmax && return rescaledLayerCoefficients(sphere, excitation, parameter.nmax)
+    # --- given truncation: used as it is
+    parameter.nmax == 0 && error("The series of the layered sphere starts at n = 1: `nmax` has to be at least 1.")
 
-    # a smaller truncation is raised until the omitted orders are negligible. There is no upper limit.
-    N = max(parameter.nmax, 2)
-    coeffs = rescaledLayerCoefficients(sphere, excitation, N)
+    coeffs = rescaledLayerCoefficients(sphere, excitation, parameter.nmax)
 
-    while truncationTail(coeffs) > parameter.relativeAccuracy
-        N = max(ceil(Int, 3 * N / 2), N + 1)
-        coeffs = rescaledLayerCoefficients(sphere, excitation, N)
-    end
+    tail = truncationTail(coeffs)
+    tail > parameter.relativeAccuracy &&
+        print("truncation may be insufficient: the last orders up to nmax=$(parameter.nmax) still contribute $tail\n")
 
     return coeffs
 end
@@ -583,11 +611,14 @@ Size of the last two orders of the coefficients relative to the largest order, a
 
 The size of order n is ``n(n+1)`` times its largest amplitude in any layer and in the background, TM and TE: the
 amplitudes multiply radial functions referred to the interface where they are largest, and angular functions growing
-as ``n(n+1)/2``. Two orders are taken, as one may vanish by itself.
+as ``n(n+1)/2``. The TE amplitudes are multiplied by the impedance of the background, so that they are on the scale of
+the TM ones. Two orders are taken, as one may vanish by itself.
 """
 function truncationTail(coeffs::RescaledLayerCoefficients)
 
     nmax = coeffs.nmax
+
+    η = abs(sqrt(coeffs.μ[end] / coeffs.ε[end])) # impedance of the background: the TE coefficients are scaled by 1/η
 
     orderSize(n) =
         n *
@@ -595,10 +626,10 @@ function truncationTail(coeffs::RescaledLayerCoefficients)
         max(
             maximum(abs, view(coeffs.cA, :, n)),
             maximum(abs, view(coeffs.aA, :, n)),
-            maximum(abs, view(coeffs.cF, :, n)),
-            maximum(abs, view(coeffs.aF, :, n)),
+            η * maximum(abs, view(coeffs.cF, :, n)),
+            η * maximum(abs, view(coeffs.aF, :, n)),
             abs(coeffs.sA[n]),
-            abs(coeffs.sF[n]),
+            η * abs(coeffs.sF[n]),
         )
 
     sizes = [orderSize(n) for n in 1:nmax]
@@ -608,11 +639,11 @@ end
 
 
 """
-    rescaledLayerCoefficients(sphere::LayeredSphere, excitation::PlaneWave, nmax::Int)
+    rescaledLayerCoefficients(sphere::Sphere{<:Layered{<:Dielectric}}, excitation::PlaneWave, nmax::Int)
 
 Rescaled coefficients of every layer for the orders `1 … nmax`, see [`RescaledLayerCoefficients`](@ref).
 """
-function rescaledLayerCoefficients(sphere::LayeredSphere, excitation::PlaneWave, nmax::Int)
+function rescaledLayerCoefficients(sphere::Sphere{<:Layered{<:Dielectric}}, excitation::PlaneWave, nmax::Int)
 
     T = typeof(excitation.frequency)
     ω = 2π * excitation.frequency
@@ -740,49 +771,27 @@ end
 
 
 """
-    scatteredfield(sphere::LayeredSphere, excitation::PlaneWave, quantity::Field; parameter::Parameter=Parameter())
+    seriesCoefficients(sphere::Sphere{<:Layered{<:Dielectric}}, excitation::PlaneWave; parameter::Parameter=Parameter())
 
-Compute the electric or magnetic field, or the far field, scattered by a layered dielectric sphere, for an incident
-plane wave. Inside the sphere, the scattered field is the total field minus the incident one, as for the dielectric
-sphere.
-
-The fields are computed in rescaled quantities, which stay within the range of the floating-point numbers for
-electrically large spheres with many layers, see [`rescaledLayerCoefficients`](@ref). The coefficients are computed
-once for all points.
+Rescaled coefficients of all layers and orders, computed once for all points, see [`rescaledLayerCoefficients`](@ref).
 """
-function scatteredfield(
-    sphere::LayeredSphere,
-    excitation::PlaneWave,
-    quantity::Union{ElectricField,MagneticField,FarField};
-    parameter::Parameter=Parameter(),
-)
-
-    T = typeof(excitation.frequency)
-    F = zeros(SVector{3,Complex{T}}, size(quantity.locations))
-
-    coeffs = rescaledLayerCoefficients(sphere, excitation; parameter=parameter)
-
-    # --- rotate coordinates
-    points = rotate(excitation, quantity.locations; inverse=true)
-
-    p = progress(length(points))
-
-    # --- compute field in Cartesian representation
-    @tasks for ind in eachindex(points)
-        F[ind] = scatteredfield(sphere, excitation, points[ind], quantity, coeffs)
-        next!(p)
-    end
-    finish!(p)
-
-    # --- rotate resulting field
-    rotate!(excitation, F; inverse=false)
-
-    return F
+function seriesCoefficients(sphere::Sphere{<:Layered{<:Dielectric}}, excitation::PlaneWave; parameter::Parameter=Parameter())
+    return rescaledLayerCoefficients(sphere, excitation; parameter=parameter)
 end
 
 
 """
-    scatteredfield(sphere::LayeredSphere, excitation::PlaneWave, point, quantity::Field; parameter::Parameter=Parameter())
+    seriesCoefficients(sphere::Sphere{<:Layered{PEC}}, excitation::PlaneWave; parameter::Parameter=Parameter())
+
+Descriptive error for a layered sphere with a PEC core.
+"""
+function seriesCoefficients(sphere::Sphere{<:Layered{PEC}}, excitation::PlaneWave; parameter::Parameter=Parameter())
+    return error("The plane-wave excitation of a layered sphere with a PEC core is not implemented (so far).")
+end
+
+
+"""
+    scatteredfield(sphere::Sphere{<:Layered{<:Dielectric}}, excitation::PlaneWave, point, quantity::Field; parameter::Parameter=Parameter())
 
 Compute the field scattered by a layered dielectric sphere at `point`, for an incident plane wave travelling in
 +z-direction with E-field polarization in x-direction.
@@ -790,18 +799,20 @@ Compute the field scattered by a layered dielectric sphere at `point`, for an in
 The point and the returned field are in Cartesian coordinates.
 """
 function scatteredfield(
-    sphere::LayeredSphere,
+    sphere::Sphere{<:Layered{<:Dielectric}},
     excitation::PlaneWave,
     point,
     quantity::Union{ElectricField,MagneticField,FarField};
     parameter::Parameter=Parameter(),
 )
-    return scatteredfield(sphere, excitation, point, quantity, rescaledLayerCoefficients(sphere, excitation; parameter=parameter))
+    coeffs = seriesCoefficients(sphere, excitation; parameter=parameter)
+
+    return scatteredfield(sphere, excitation, coeffs, point, quantity; parameter=parameter)
 end
 
 
 """
-    scatteredfield(sphere::LayeredSphere, excitation::PlaneWave, point, quantity::Field, coeffs::RescaledLayerCoefficients)
+    scatteredfield(sphere::Sphere{<:Layered{<:Dielectric}}, excitation::PlaneWave, coeffs::RescaledLayerCoefficients, point, quantity::Field; parameter::Parameter=Parameter())
 
 Scattered electric or magnetic field at `point` for the coefficients `coeffs`, for an incident plane wave travelling
 in +z-direction with E-field polarization in x-direction.
@@ -809,11 +820,12 @@ in +z-direction with E-field polarization in x-direction.
 The point and the returned field are in Cartesian coordinates.
 """
 function scatteredfield(
-    sphere::LayeredSphere,
+    sphere::Sphere{<:Layered{<:Dielectric}},
     excitation::PlaneWave,
-    point,
-    quantity::Union{ElectricField,MagneticField},
     coeffs::RescaledLayerCoefficients{CT},
+    point,
+    quantity::Union{ElectricField,MagneticField};
+    parameter::Parameter=Parameter(),
 ) where {CT}
 
     ω = 2π * excitation.frequency
@@ -831,7 +843,7 @@ function scatteredfield(
             F = E₀ * 2im / 3 * coeffs.cF[1, 1] / Ĵ₁ * SVector{3,CT}(0, 1, 0)
         end
 
-        return F - field(planeWave(; embedding=excitation.embedding, frequency=excitation.frequency, amplitude=E₀), point, quantity)
+        return F - field(excitation, point, quantity)
     end
 
     point_sph = cart2sph(point) # [r ϑ φ]
@@ -918,7 +930,7 @@ function scatteredfield(
     #     the incident one is subtracted, as for the dielectric sphere
     i == N + 1 && return F
 
-    return F - field(planeWave(; embedding=excitation.embedding, frequency=excitation.frequency, amplitude=E₀), point, quantity)
+    return F - field(excitation, point, quantity)
 end
 
 
@@ -947,7 +959,7 @@ end
 
 
 """
-    scatteredfield(sphere::LayeredSphere, excitation::PlaneWave, point, quantity::FarField, coeffs::RescaledLayerCoefficients)
+    scatteredfield(sphere::Sphere{<:Layered{<:Dielectric}}, excitation::PlaneWave, coeffs::RescaledLayerCoefficients, point, quantity::FarField; parameter::Parameter=Parameter())
 
 Scattered far field in the direction of `point` for the coefficients `coeffs`, for an incident plane wave travelling
 in +z-direction with E-field polarization in x-direction: the series of the other spheres, with the scattering
@@ -956,27 +968,30 @@ coefficients ``aₙ``, ``bₙ`` of the layered sphere.
 The point and the returned field are in Cartesian coordinates.
 """
 function scatteredfield(
-    sphere::LayeredSphere, excitation::PlaneWave, point, quantity::FarField, coeffs::RescaledLayerCoefficients{CT}
+    sphere::Sphere{<:Layered{<:Dielectric}},
+    excitation::PlaneWave,
+    coeffs::RescaledLayerCoefficients{CT},
+    point,
+    quantity::FarField;
+    parameter::Parameter=Parameter(),
 ) where {CT}
 
     point_sph = cart2sph(point) # [r ϑ φ]
+    r = point_sph[1]
 
+    sinϑ = abs(sin(point_sph[2]))
     cosϑ = cos(point_sph[2])
     sinϕ = sin(point_sph[3])
     cosϕ = cos(point_sph[3])
 
-    k = wavenumber(excitation)
+    πs, _ = angularFunctions(cosϑ, coeffs.nmax)
 
-    πs, τs = angularFunctions(cosϑ, coeffs.nmax)
+    F = zero(SVector{3,CT})
 
-    Fϑ = zero(CT)
-    Fϕ = zero(CT)
-
-    # See Jin, (7.4.44)-(7.4.45), with exp(-jkr)/kr replaced by 1/k, as in Δfieldₙ for the other spheres
     for n in 1:(coeffs.nmax)
-        Fϑ += -im * cosϕ / k * im^n * (coeffs.aₙ[n] * τs[n] + coeffs.bₙ[n] * πs[n])
-        Fϕ += +im * sinϕ / k * im^n * (coeffs.aₙ[n] * πs[n] + coeffs.bₙ[n] * τs[n])
+        expansions = expansion(sphere, excitation, quantity, r, πs, cosϑ, sinϑ, n)
+        F += Δfieldₙ(sphere, excitation, quantity, r, (coeffs.aₙ[n], coeffs.bₙ[n]), expansions, sinϕ, cosϕ, n)
     end
 
-    return convertSpherical2Cartesian(excitation.amplitude .* SVector{3,CT}(0, Fϑ, Fϕ), point_sph)
+    return convertSpherical2Cartesian(amplitude(sphere, excitation, quantity, r) .* F, point_sph)
 end

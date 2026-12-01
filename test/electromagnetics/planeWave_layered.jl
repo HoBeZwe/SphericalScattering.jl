@@ -27,6 +27,40 @@
         return max(d, abs(σ - σref) / σref)
     end
 
+    # continuity of the total fields at all interfaces: tangential E and H, normal εE and μH
+    function testContinuity(sp, radii, fillings, ex)
+
+        normals = vec(points_cartFF)
+
+        tangentialJump(Fo, Fi) = maximum(norm.(cross.(normals, Fo - Fi))) / maximum(norm.(cross.(normals, Fo)))
+
+        function normalJump(Fo, Fi, mo, mi)
+            jump = maximum(abs.(dot.(normals, mo .* Fo - mi .* Fi)))
+            return jump / max(abs(mo) * maximum(norm.(Fo)), abs(mi) * maximum(norm.(Fi)))
+        end
+
+        for (i, a) in enumerate(radii)
+            inner = fillings[i]
+            outer = i < length(radii) ? fillings[i + 1] : ex.embedding
+
+            kmax = 2π * ex.frequency * max(abs(sqrt(inner.ε * inner.μ)), abs(sqrt(outer.ε * outer.μ)))
+            δ = 1e-10 / max(1, kmax * a)
+
+            Eo = field(sp, ex, ElectricField(a * (1 + δ) .* normals))
+            Ei = field(sp, ex, ElectricField(a * (1 - δ) .* normals))
+            Ho = field(sp, ex, MagneticField(a * (1 + δ) .* normals))
+            Hi = field(sp, ex, MagneticField(a * (1 - δ) .* normals))
+
+            # the fields do not vanish, as the jumps would be meaningless otherwise
+            @test all(F -> maximum(norm.(F)) > 0, (Eo, Ei, Ho, Hi))
+
+            @test tangentialJump(Eo, Ei) < 1e-8
+            @test tangentialJump(Ho, Hi) < 1e-8
+            @test normalJump(Eo, Ei, outer.ε, inner.ε) < 1e-8
+            @test normalJump(Ho, Hi, outer.μ, inner.μ) < 1e-8
+        end
+    end
+
     @testset "One layer against DielectricSphere" begin
 
         fillings = (
@@ -79,7 +113,7 @@
         end
     end
 
-    @testset "Radial functions near ka = mπ" begin ##burda z1 nedendi
+    @testset "Radial functions near ka = mπ" begin
 
         Ĵ(n, z) = z * SpecialFunctions.sphericalbesselj(n, z)
 
@@ -133,15 +167,6 @@
 
     @testset "Continuity at the interfaces" begin
 
-        normals = vec(points_cartFF)
-
-        tangentialJump(Fo, Fi) = maximum(norm.(cross.(normals, Fo - Fi))) / maximum(norm.(cross.(normals, Fo)))
-
-        function normalJump(Fo, Fi, mo, mi)
-            jump = maximum(abs.(dot.(normals, mo .* Fo - mi .* Fi)))
-            return jump / max(abs(mo) * maximum(norm.(Fo)), abs(mi) * maximum(norm.(Fi)))
-        end
-
         fillingSets = (
             "dielectric" => (medium(2.0), medium(6.0), medium(1.5)),
             "lossy, magnetic" => (medium(2.0 - 0.5im, 1.1 - 0.2im), medium(4.0 - 1.0im, 0.9), medium(3.0 - 0.1im, 2.0 - 0.5im)),
@@ -158,23 +183,7 @@
             sp = layered(radii, fillings)
             ex = planeWave(; frequency=frequencyOf(ka), direction=dir, polarization=pol)
 
-            for (i, a) in enumerate(radii)
-                inner = fillings[i]
-                outer = i < length(radii) ? fillings[i + 1] : ex.embedding
-
-                kmax = 2π * ex.frequency * max(abs(sqrt(inner.ε * inner.μ)), abs(sqrt(outer.ε * outer.μ)))
-                δ = 1e-10 / max(1, kmax * a)
-
-                Eo = field(sp, ex, ElectricField(a * (1 + δ) .* normals))
-                Ei = field(sp, ex, ElectricField(a * (1 - δ) .* normals))
-                Ho = field(sp, ex, MagneticField(a * (1 + δ) .* normals))
-                Hi = field(sp, ex, MagneticField(a * (1 - δ) .* normals))
-
-                @test tangentialJump(Eo, Ei) < 1e-8
-                @test tangentialJump(Ho, Hi) < 1e-8
-                @test normalJump(Eo, Ei, outer.ε, inner.ε) < 1e-8
-                @test normalJump(Ho, Hi, outer.μ, inner.μ) < 1e-8
-            end
+            testContinuity(sp, radii, fillings, ex)
         end
     end
 
@@ -353,6 +362,73 @@
 
             @test all(p -> all(isfinite, p), field(sp, ex, ElectricField(points_in)))
             @test largestDifference(sp, ref, ex) < 1e-8
+        end
+    end
+
+    @testset "Strongly absorbing shell" begin
+
+        # the fields decay over 1/|Im(k)| ≈ a / 2236 in this medium: its Bessel functions exceed the range of the
+        # floating-point numbers, in contrast to the rescaled quantities
+        absorber = medium(4.0 - 1e5im)
+
+        ka = 10.0
+        kShell = 2π * frequencyOf(ka) * sqrt(absorber.ε * absorber.μ)
+
+        @test abs(imag(kShell * spRadius)) > 2000
+        @test_throws SpecialFunctions.AmosException SpecialFunctions.besselj(1.5, kShell * spRadius)
+
+        incidences = (
+            (SVector(0.0, 0.0, 1.0), SVector(1.0, 0.0, 0.0)), (normalize(SVector(1.0, 1.0, 1.0)), normalize(SVector(1.0, -1.0, 0.0)))
+        )
+
+        @testset "Thick shell" for (dir, pol) in incidences
+
+            ex = planeWave(; frequency=frequencyOf(ka), direction=dir, polarization=pol)
+
+            ref = layered((spRadius,), (absorber,))
+
+            # the core is invisible from outside
+            for core in (medium(2.0), medium(9.0, 2.0), medium(3.0 - 1.0im))
+                sp = layered((0.5spRadius, spRadius), (core, absorber))
+
+                for Q in (ElectricField, MagneticField)
+                    @test relativeDifference(field(sp, ex, Q(points_out)), field(ref, ex, Q(points_out))) < 1e-12
+                end
+                @test relativeDifference(scatteredfield(sp, ex, FarField(directions)), scatteredfield(ref, ex, FarField(directions))) <
+                    1e-12
+                @test abs(rcs(sp, ex) - rcs(ref, ex)) < 1e-12 * rcs(ref, ex)
+
+                # finite from the origin to the surface
+                points = [r * d for r in (0.0, 0.25, 0.5, 0.75, 0.9999) for d in directions[1:50:end]]
+                for Q in (ElectricField, MagneticField)
+                    @test all(F -> all(isfinite, F), field(sp, ex, Q(points)))
+                end
+            end
+
+            # surface impedance: n × E = Z n × (n × H) just outside, up to the order 1/|k a| of the curvature
+            normals = directions
+            Z = sqrt(absorber.μ / absorber.ε)
+
+            E = field(ref, ex, ElectricField((1 + 1e-12) .* normals))
+            H = field(ref, ex, MagneticField((1 + 1e-12) .* normals))
+
+            nE = cross.(normals, E)
+            nnH = cross.(normals, cross.(normals, H))
+
+            @test maximum(norm.(nE - Z .* nnH)) < 2 / abs(kShell * spRadius) * maximum(norm.(nE))
+        end
+
+        # the shells are thin enough for the field to reach the other side: `field` adds the incident field to the
+        # scattered one, so that a total field below the rounding error of the incident one is lost
+        @testset "Continuity, $name" for (name, radii, fillings) in (
+                ("outer shell", (0.6spRadius, 0.998spRadius, spRadius), (medium(2.0), medium(3.0, 1.5), absorber)),
+                ("inner shell", (0.5spRadius, 0.502spRadius, spRadius), (medium(2.0), absorber, medium(3.0, 1.5))),
+            ),
+            (dir, pol) in incidences
+
+            ex = planeWave(; frequency=frequencyOf(ka), direction=dir, polarization=pol)
+
+            testContinuity(layered(radii, fillings), radii, fillings, ex)
         end
     end
 end

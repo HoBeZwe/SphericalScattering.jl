@@ -67,6 +67,8 @@ H  = field(ex, MagneticField(point_cart))
 
 The scattered field computation follows [jinTheoryComputationElectromagnetic2015; pp. 347ff](@cite). The series and their evaluation are described under [Electromagnetic Spheres](@ref emSphereSeries).
 
+The PEC, the dielectric, and the layered dielectric sphere are supported. For the layered sphere, see [Layered Dielectric Sphere](@ref layeredSphereSeries).
+
 #### API
 
 The general API is employed:
