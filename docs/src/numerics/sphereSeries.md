@@ -41,6 +41,23 @@ and
 \bm e_\mathrm{TM}^\mathrm{sc} = \xi_\mathrm{TM} k \sqrt{Z_\mathrm{F}} \bm{f}_{2mn}^{(2)} \,.
 ```
 
+#### [Layered Dielectric Sphere](@id layeredSphereSeries)
+
+For the plane wave, the fields of the [layered dielectric sphere](@ref mlDielecAPI) are computed with rescaled quantities [guoInternalExternalfieldsMultilayered2020](@cite). Let ``a_1 < \dots < a_N`` be the radii, ``k_i`` the wavenumber in the layer ``i``, and ``k`` that of the background. In terms of the Riccati-Bessel functions ``\hat J_n(x) = x \, j_n(x)`` and ``\hat H_n^{(2)}(x) = x \, h_n^{(2)}(x)``, the radial function of each degree and polarization (TM or TE) is
+```math
+U_n(k_i r) = c_{i,n} \cfrac{\hat J_n(k_i r)}{\hat J_n(k_i a_i)} + a_{i,n} \cfrac{\hat H_n^{(2)}(k_i r)}{\hat H_n^{(2)}(k_i a_{i-1})}
+```
+in the layer ``i``, with ``a_{1,n} = 0`` in the core. The scattered field outside the sphere has the radial function ``s_n \hat H_n^{(2)}(k r) / \hat H_n^{(2)}(k a_N)``. The ratios are computed from logarithmic derivatives. Very large or small values of the Bessel and Hankel functions therefore cancel before they exceed the range of the floating-point numbers.
+
+With the derivative ``U_n'`` taken with respect to ``k_i r``, the continuity of the tangential fields requires that ``U_n / \mu_i`` (TM) or ``U_n / \varepsilon_i`` (TE), as well as ``U_n' / k_i``, are continuous at every interface. The coefficients are found in three steps:
+
+1. Going outward from the core, the logarithmic derivative ``U_n' / U_n`` is carried across each layer.
+2. At ``r = a_N``, it is matched to the incident and the scattered field.
+3. Going inward, the coefficients of all layers are computed.
+
+They are computed once for all locations. As for the dielectric sphere, the scattered field inside the sphere is the total field minus the incident one.
+
+
 
 ---
 ## [Acoustic Spheres](@id acSphereSeries)
@@ -112,10 +129,20 @@ which are provided by [SpecialFunctions.jl](https://github.com/JuliaMath/Special
 ---
 ## Truncation
 
-In contrast to the [spheroidal series](@ref ACspheroidAccuracy), whose truncation is fixed before any field is evaluated, the series of the spheres are summed at each location until they have converged: terms are added until the relative contribution of the last one drops below the `relativeAccuracy` of [`Parameter`](@ref), which defaults to ``10^{-12}``, but at least ten terms are taken. The number of terms thus adapts by itself to the size of the sphere and to the distance of the location.
+In contrast to the [spheroidal series](@ref ACspheroidAccuracy), whose truncation is fixed before any field is evaluated, the series of the spheres, except for the layered one, are summed at each location until they have converged: terms are added until the relative contribution of the last one drops below the `relativeAccuracy` of [`Parameter`](@ref), which defaults to ``10^{-12}``, but at least ten terms are taken. The number of terms thus adapts by itself to the size of the sphere and to the distance of the location.
 
 !!! note
-    The `nmax` of [`Parameter`](@ref) has no effect on the series of the spheres; it fixes the degree of the spheroidal series only.
+    The `nmax` of [`Parameter`](@ref) has no effect on these series. It fixes the truncation of the spheroidal series and of the layered sphere.
+
+For the plane-wave excitation of the [layered dielectric sphere](@ref layeredSphereSeries), the number of degrees is fixed before any field is evaluated. By default, it is
+```math
+n_\mathrm{max} = \left\lceil x + 11 x^{1/3} + 1 \right\rceil + 15 \,,
+```
+where ``x`` is the largest of ``|k a_N|``, all ``|k_i a_i|``, and, for ``i > 1``, all ``|k_i a_{i-1}|``. This choice does not depend on the `relativeAccuracy`. A given `nmax` has to be at least 1 and is used as it is:
+```julia
+E = field(sp, ex, ElectricField(point_cart); parameter=Parameter(80, 1e-12))   # exactly 80 degrees
+```
+In this case, a message is printed if the last two degrees are not negligible compared with the `relativeAccuracy`.
 
 A term of one parity may vanish identically, e.g., a Legendre polynomial of odd degree in the plane perpendicular to the symmetry axis. Such a term must not be mistaken for convergence: depending on the series, the relative contribution is therefore measured only for the terms which do not vanish, or only for every second degree.
 
@@ -123,7 +150,7 @@ A term of one parity may vanish identically, e.g., a Legendre polynomial of odd 
 ---
 ## Large Degrees and the Static Limit
 
-For a small argument the spherical Hankel functions grow rapidly with the degree, roughly like ``(2n-1)!! / x^{n+1}``, while the scattering coefficients decay accordingly, so that their products stay small. At low frequencies, or for a large number of terms, the Hankel functions alone may exceed the range of the floating-point numbers before the series has converged. The summation then stops with the terms computed so far: the acoustic series print a message (`did not converge: n=…`) when this happens, the electromagnetic ones stop silently.
+For a small argument the spherical Hankel functions grow rapidly with the degree, roughly like ``(2n-1)!! / x^{n+1}``, while the scattering coefficients decay accordingly, so that their products stay small. At low frequencies, or for a large number of terms, the Hankel functions alone may exceed the range of the floating-point numbers before the series has converged. The summation then stops with the terms computed so far: the acoustic series print a message (`did not converge: n=…`) when this happens, the electromagnetic ones stop silently. This does not apply to the plane-wave excitation of the [layered dielectric sphere](@ref layeredSphereSeries), which uses rescaled quantities.
 
 In the cases checked, the series remain accurate down to the static limit. For instance, at ``ka \approx 6 \cdot 10^{-8}`` the scattered pressure of a sound-soft sphere equals ``-a / r`` times the incident one to all printed digits, and the scattered electric field of a PEC sphere at a frequency of ``1\,\mathrm{mHz}`` is that of the induced static dipole.
 
@@ -131,4 +158,4 @@ In the cases checked, the series remain accurate down to the static limit. For i
 ---
 ## Validation
 
-The series are checked by the [tests](@ref tests) of the package: the time-harmonic electromagnetic solutions against boundary element solutions computed by [BEAST](https://github.com/krcools/BEAST.jl), and the acoustic ones by their boundary conditions, the reciprocity of source and observation point, the far-field limit, and their limiting cases, such as a distant monopole approaching a plane wave.
+The series are checked by the [tests](@ref tests) of the package: the time-harmonic electromagnetic solutions against boundary element solutions computed by [BEAST](https://github.com/krcools/BEAST.jl), and the acoustic ones by their boundary conditions, the reciprocity of source and observation point, the far-field limit, and their limiting cases, such as a distant monopole approaching a plane wave. The layered sphere is checked against the homogeneous dielectric sphere, by the continuity conditions at its interfaces, and by adding interfaces between identical materials. Further tests cover vanishing material contrast, the field at the origin and near the poles, and negative permittivities.
