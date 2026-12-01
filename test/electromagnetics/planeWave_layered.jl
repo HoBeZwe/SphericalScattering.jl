@@ -92,9 +92,6 @@
             @test largestDifference(sp, ref, ex) < 1e-8
         end
 
-        # outside only: for a rotated plane wave, DielectricSphere subtracts the incident field inside the sphere at the
-        # point already rotated to the standard frame, so its inside field is not a reference here (the continuity of
-        # the layered fields for oblique incidence is tested below)
         @testset "Direction of incidence" begin
             ex = planeWave(;
                 frequency=frequencyOf(5.0; embedding=embedding),
@@ -104,12 +101,7 @@
                 polarization=normalize(SVector(1.0, -1.0, 0.0)),
             )
 
-            for Q in (ElectricField, MagneticField)
-                @test relativeDifference(field(sp, ex, Q(points_out)), field(ref, ex, Q(points_out))) < 1e-8
-            end
-            @test relativeDifference(scatteredfield(sp, ex, FarField(directions)), scatteredfield(ref, ex, FarField(directions))) <
-                1e-8
-            @test abs(rcs(sp, ex) - rcs(ref, ex)) < 1e-8 * rcs(ref, ex)
+            @test largestDifference(sp, ref, ex) < 1e-8
         end
     end
 
@@ -362,6 +354,69 @@
 
             @test all(p -> all(isfinite, p), field(sp, ex, ElectricField(points_in)))
             @test largestDifference(sp, ref, ex) < 1e-8
+        end
+    end
+
+    @testset "Truncation" begin
+
+        sp = layered((0.3spRadius, 0.6spRadius, spRadius), (medium(4.0), medium(2.0 - 0.5im, 1.3), medium(3.0)))
+        ex = planeWave(; frequency=frequencyOf(5.0))
+
+        # the result of f and what it prints
+        printed(f) = mktemp() do path, io
+            result = redirect_stdout(f, io)
+            close(io)
+            return result, read(path, String)
+        end
+
+        coefficients(parameter) = printed(() -> SphericalScattering.rescaledLayerCoefficients(sp, ex; parameter=parameter))
+
+        insufficient = "truncation may be insufficient"
+        nmax = SphericalScattering.seriesTruncation(sp, ex)
+
+        @testset "Automatic, relative accuracy $accuracy" for accuracy in (1e-12, 1e-3)
+
+            coeffs, message = coefficients(Parameter(-1, accuracy))
+
+            @test coeffs.nmax == nmax
+            @test isempty(message)
+        end
+
+        @testset "Given, nmax = $n" for n in (1, 2, 3, nmax - 1, nmax, nmax + 20)
+
+            coeffs, message = coefficients(Parameter(n, 1e-12))
+
+            @test coeffs.nmax == n
+            @test occursin(insufficient, message) == (n <= 3)
+        end
+
+        # the message depends on the relative accuracy, the number of orders does not
+        tail = SphericalScattering.truncationTail(coefficients(Parameter(10, 1e-12))[1])
+
+        @testset "Message, relative accuracy $factor * tail" for (factor, reported) in ((0.5, true), (2.0, false))
+
+            coeffs, message = coefficients(Parameter(10, factor * tail))
+
+            @test coeffs.nmax == 10
+            @test occursin(insufficient, message) == reported
+        end
+
+        @testset "$Q" for (Q, points) in
+                          ((ElectricField, [points_in; points_out]), (MagneticField, [points_in; points_out]), (FarField, directions))
+            F = scatteredfield(sp, ex, Q(points))
+
+            # the automatic truncation has converged
+            @test relativeDifference(F, scatteredfield(sp, ex, Q(points); parameter=Parameter(nmax + 20, 1e-12))) < 1e-12
+
+            # a given one is used for the fields, and reported once rather than for every point
+            F₃, message = printed(() -> scatteredfield(sp, ex, Q(points); parameter=Parameter(3, 1e-12)))
+
+            @test relativeDifference(F₃, F) > 1e-3
+            @test count(insufficient, message) == 1
+
+            @test_throws ErrorException("The series of the layered sphere starts at n = 1: `nmax` has to be at least 1.") scatteredfield(
+                sp, ex, Q(points); parameter=Parameter(0, 1e-12)
+            )
         end
     end
 

@@ -57,8 +57,6 @@ With the derivative ``U_n'`` taken with respect to ``k_i r``, the continuity of 
 
 They are computed once for all locations. As for the dielectric sphere, the scattered field inside the sphere is the total field minus the incident one.
 
-!!! note
-    The plane-wave excitation of a [layered sphere with a PEC core](@ref mlDielecPecAPI) is not implemented (so far).
 
 
 ---
